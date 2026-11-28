@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { existsSync } from "node:fs";
 import { validateSnapshot, type DashSnapshot } from "../shared/dash-snapshot";
-import { assertPublishAllowed, estimatedDash, sameOrNewerDay, validatePublishDirectory } from "./snapshot/publisher";
+import { assertPublishAllowed, assertPublishingResources, estimatedDash, sameOrNewerDay, validatePublishDirectory } from "./snapshot/publisher";
 
 const publish = process.argv.includes("--publish");
 if (process.argv.some((arg) => arg === "--prune" || arg === "--gc")) throw new Error("Automatic deletion is deliberately disabled");
@@ -86,6 +86,10 @@ try {
     console.log(`Conservative full-upload estimate: ${estimate} DASH. Unchanged chunks are reused. No deletions are enabled.`);
     if (publish) {
       assertPublishAllowed(approvedEnv, estimate, candidate.capturedAt);
+      // whoami is read-only. Verify real identity funds separately from the
+      // wallet's permission to spend them, before uploading even one chunk.
+      const account = JSON.parse((await runCli(["whoami", "--identity", identityId], true)).stdout);
+      assertPublishingResources(account, identityId, estimate);
       // Resolve result format can change across SDK versions; the CLI signer
       // itself enforces that this identity owns dashstats2.
       await runCli([...args, "--identity", identityId], true);

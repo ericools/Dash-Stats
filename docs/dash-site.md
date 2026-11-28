@@ -115,6 +115,19 @@ Daily updates reuse unchanged code chunks; normally only the small JSON and
 changed manifest require new storage. A full-upload quote is conservative,
 not a guarantee of actual spend. The on-chain key allowance is the real hard
 spending limit; the application's per-run limit checks the estimate only.
+The allowance is permission to spend, not funding. The identity must separately
+hold enough Platform credits. Before any upload, the publisher runs a read-only
+account check and requires both the identity balance and remaining restricted
+key allowance to cover the conservative full-upload estimate plus a small
+rounding margin. A credit top-up is performed in the owner's wallet, not by the
+publishing key.
+
+If a write fails partway through, leave the schedule paused and inspect the
+proved site pointer, stored chunks and remaining funds before another attempt.
+Stored chunks can be reused, but their fees have already been paid; a failed
+run does not imply zero cost. Never claim an update succeeded until its
+snapshot has been read back and verified.
+
 Review the first-run quote before enabling payments. New daily snapshots
 consume storage and transaction fees; old releases' chunks are **not**
 automatically deleted. Retaining 30 days of displayed data does not mean older

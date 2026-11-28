@@ -6,7 +6,7 @@ import os from "node:os";
 import { readFile } from "node:fs/promises";
 import { validateSnapshot, snapshotResponse, snapshotIsStale, SNAPSHOT_WINDOW_MS, type DashSnapshot } from "../../shared/dash-snapshot";
 import { captureSnapshot } from "./capture";
-import { assertPublishAllowed, estimatedDash, sameOrNewerDay, validatePublishDirectory } from "./publisher";
+import { assertPublishAllowed, assertPublishingResources, estimatedDash, sameOrNewerDay, validatePublishDirectory } from "./publisher";
 
 const now = Date.UTC(2026, 10, 28, 21);
 function fixture(): DashSnapshot {
@@ -92,6 +92,17 @@ test("paid updates require explicit enablement, a key, approved estimate, and fr
   assert.throws(() => estimatedDash("no cost estimate available"), /refused/);
   assert.equal(sameOrNewerDay(fixture(), fixture()), true);
   assert.equal(sameOrNewerDay(null, fixture()), false);
+});
+
+test("real identity funds and restricted allowance are checked before any upload", () => {
+  const account = { identityId: "owner", bound: true, balance: "0.10000 DASH", remainingBudget: "3.00000 DASH", expiresAt: new Date(now + 86_400_000).toISOString() };
+  assert.doesNotThrow(() => assertPublishingResources(account, "owner", 0.0724, now));
+  assert.throws(() => assertPublishingResources({ ...account, balance: "0.00526 DASH" }, "owner", 0.0724, now), /top-up/);
+  assert.throws(() => assertPublishingResources({ ...account, remainingBudget: "0.00100 DASH" }, "owner", 0.0724, now), /allowance/);
+  assert.throws(() => assertPublishingResources({ ...account, bound: false }, "owner", 0.0724, now), /restricted/);
+  assert.throws(() => assertPublishingResources({ ...account, identityId: "wrong" }, "owner", 0.0724, now), /identity/);
+  assert.throws(() => assertPublishingResources({ ...account, expiresAt: new Date(now).toISOString() }, "owner", 0.0724, now), /expired/);
+  assert.throws(() => assertPublishingResources({ ...account, balance: "unknown" }, "owner", 0.0724, now), /verify/);
 });
 
 test("upload allowlist rejects accidental secrets, images and symlinks", async () => {
