@@ -123,6 +123,54 @@ review and approval because it can affect other sites of the identity.
 
 ### Signing and enabling
 
+#### Wallet approval without exporting a private key
+
+The desktop wallet's Identities screen shows public keys, not exportable WIFs.
+Use App Connect rather than asking the owner to export a private key. The
+connector reuses the pinned official Dash Sites App Connect implementation,
+including its encrypted wallet response and on-chain grant verification.
+
+The secure destination for this setup is GitHub Actions' `DASH_SITES_KEY`.
+The connector does **not** programmatically create a Replit Secret: the
+available Replit Secrets form accepts user-supplied values, not a generated
+key passed by a script. Do not work around this by writing `.env` files.
+Site changes requested in Replit can be published through the GitHub workflow.
+
+1. Obtain the repository's public secret-encryption key from
+   `GET /repos/ericools/Dash-Stats/actions/secrets/public-key`. Save its `key`,
+   `key_id`, and `repository: "ericools/Dash-Stats"` as
+   `generated-artifacts/dash-wallet-connect/github-public-key.json`.
+   These are public encryption details, not signing credentials.
+2. After choosing a **total** allowance and expiry, run on Node 22+:
+   `npm run snapshot:connect -- --github-public-key generated-artifacts/dash-wallet-connect/github-public-key.json --allowance-dash TOTAL_DASH --days DAYS`.
+   `TOTAL_DASH` is the cumulative on-chain allowance, **not** the previously
+   approved 0.1 DASH per-update estimate limit. `DAYS` must be 1–90.
+3. Copy the printed `dashpay://connect` link. In the desktop wallet, press
+   **Ctrl+O**, paste it, review the requested contract, allowance and expiry,
+   then approve. The request expires in ten minutes; the process must remain
+   running until approval. Restart the connection if that process is lost.
+4. The script proves ownership of `dashstats2`, verifies a live contract-bound
+   grant with an allowance and expiry, refuses a grant exceeding the requested
+   limits, and encrypts the WIF with GitHub's public key using a libsodium
+   sealed box. It saves **only ciphertext and public grant metadata** in
+   `generated-artifacts/dash-wallet-connect/github-sealed-grant.json`. Neither
+   the WIF nor a plaintext wallet session is printed or written to disk.
+5. Send only `encrypted_value` and `key_id` from that file using
+   `PUT /repos/ericools/Dash-Stats/actions/secrets/DASH_SITES_KEY`. Verify the
+   secret's existence, pin `DASH_SITES_IDENTITY_ID` to the verified owner, and
+   confirm the approved fee limit before enabling publishing. Remove the
+   single-use sealed-grant file after successful installation. The connector
+   itself never enables publishing or performs a paid site write.
+
+The connection is limited to the Dash Sites contract, not just one site name.
+It can authorize requested site-content updates as well as daily data uploads.
+To revoke it, use **Settings → Connected apps → Disconnect** in the wallet.
+After revocation, expiration, or exhaustion, publishing must stop rather than
+fall back to an unrestricted identity key.
+
+`npm run snapshot:connect -- --check` checks the installed official modules
+without creating any key, connecting to a wallet, or writing to Platform.
+
 Never put a key in chat, source control, a site file, or a command-line argument.
 Prefer a dedicated, contract-bound publishing key with a limited allowance and
 expiry, not the identity's master key. Store its WIF in **Replit Secrets** as

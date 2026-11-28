@@ -39,8 +39,10 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Test snapshot and publishing safeguards
-        run: node --import tsx --test script/snapshot/*.test.ts
+        run: node --import tsx --test script/snapshot/*.test.ts script/snapshot/*.test.mjs
       - run: node script/setup-dash-sites.mjs
+      - name: Check App Connect module compatibility
+        run: npm run snapshot:connect -- --check
       - run: npm run snapshot:prepare -- https://dash-stats-dashboard.replit.app
       - name: Estimate without signing credentials
         if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.publish)
