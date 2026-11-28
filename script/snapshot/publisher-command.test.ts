@@ -38,6 +38,8 @@ test("publisher command estimates without signing, verifies writes, and skips a 
       else if(args[0]==="fetch") {
         if(!fs.existsSync("published.json")) { console.error("dash-sites: no file at /data/snapshot.json"); process.exit(1); }
         process.stdout.write(fs.readFileSync("published.json"));
+      } else if(args[0]==="whoami") {
+        console.log(JSON.stringify({identityId:"test-public-id",bound:true,balance:fs.existsSync("low-funds")?"0.00001 DASH":"1.00000 DASH",remainingBudget:"3.00000 DASH",expiresAt:new Date(Date.now()+86400000).toISOString()}));
       } else if(args.includes("--dry-run")) {
         console.error("estimated cost if nothing is stored yet: 0.005 DASH");
         console.log(JSON.stringify({content:"test-content",stats:{files:2}}));
@@ -64,6 +66,13 @@ test("publisher command estimates without signing, verifies writes, and skips a 
     assert.match(dry.stdout, /Dry run only/);
     let commands = (await readFile(path.join(cwd, "commands.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(commands.some((command) => command.signed), false);
+    await writeFile(path.join(cwd, "low-funds"), "");
+    const blocked = run("--publish");
+    assert.notEqual(blocked.status, 0);
+    assert.match(blocked.stderr, /credit top-up/);
+    commands = (await readFile(path.join(cwd, "commands.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(commands.some((command) => command.signed && command.args[0] === "publish"), false);
+    await rm(path.join(cwd, "low-funds"));
     const paid = run("--publish");
     assert.equal(paid.status, 0, paid.stderr);
     assert.match(paid.stdout, /Verified the new snapshot/);
@@ -71,7 +80,7 @@ test("publisher command estimates without signing, verifies writes, and skips a 
     assert.equal(retry.status, 0, retry.stderr);
     assert.match(retry.stdout, /skipped without spending/);
     commands = (await readFile(path.join(cwd, "commands.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
-    assert.equal(commands.filter((command) => command.signed).length, 1);
+    assert.equal(commands.filter((command) => command.signed && command.args[0] === "publish").length, 1);
     assert.equal(paid.stdout.includes("non-secret-test-placeholder"), false);
   } finally {
     await rm(cwd, { recursive: true, force: true });

@@ -22,6 +22,23 @@ export function sameOrNewerDay(existing: DashSnapshot | null, candidate: DashSna
   return Math.floor(existing.capturedAt / 86400_000) >= Math.floor(candidate.capturedAt / 86400_000);
 }
 
+export function assertPublishingResources(account: Record<string, unknown>, identityId: string, estimate: number, now = Date.now()) {
+  const amount = (value: unknown) => {
+    if (typeof value !== "string" || !/^\d+\.\d{5} DASH$/.test(value)) throw new Error("Could not verify publishing funds; paid update refused");
+    return Number(value.slice(0, -5));
+  };
+  if (account.identityId !== identityId || account.bound !== true) throw new Error("Expected a restricted publishing key for this identity");
+  const expiresAt = typeof account.expiresAt === "string" ? Date.parse(account.expiresAt) : NaN;
+  if (!Number.isFinite(expiresAt) || expiresAt <= now + 5 * 60_000) throw new Error("Publishing grant has expired or is about to expire");
+  const balance = amount(account.balance);
+  const allowance = amount(account.remainingBudget);
+  // The official formatter truncates to five decimals. Require a small
+  // additional margin, rather than treating a truncated quote as exact.
+  const required = estimate + 0.00001;
+  if (balance < required) throw new Error(`Identity needs a Platform credit top-up: balance ${balance.toFixed(5)} DASH, conservative upload estimate ${estimate.toFixed(5)} DASH. The key allowance does not fund the identity. No paid write was started.`);
+  if (allowance < required) throw new Error("Remaining key allowance is below the conservative upload estimate; no paid write was started");
+}
+
 export async function validatePublishDirectory(dir: string, secret?: string) {
   const data: unknown = JSON.parse(await readFile(path.join(dir, "data/snapshot.json"), "utf8"));
   validateSnapshot(data);
