@@ -1,0 +1,64 @@
+name: Daily Dash Platform snapshot
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/daily-dash-snapshot.yml"
+      - "script/**"
+      - "shared/dash-snapshot.ts"
+      - "client/**"
+      - "package*.json"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish after the cost limit and signing key are approved"
+        type: boolean
+        default: false
+  schedule:
+    # Once daily at 05:00 UTC; GitHub scheduling is best-effort, not exact.
+    - cron: "0 5 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dashstats2-platform-publisher
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    # Scheduling is OFF until the repository owner explicitly enables it.
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || vars.DASH_SITES_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Test snapshot and publishing safeguards
+        run: node --import tsx --test script/snapshot/*.test.ts
+      - run: node script/setup-dash-sites.mjs
+      - run: npm run snapshot:prepare -- https://dash-stats-dashboard.replit.app
+      - name: Estimate without signing credentials
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.publish)
+        run: npm run snapshot:estimate
+      - name: Publish the approved snapshot
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+        env:
+          DASH_SITES_KEY: ${{ secrets.DASH_SITES_KEY }}
+          DASH_SITES_IDENTITY_ID: ${{ vars.DASH_SITES_IDENTITY_ID }}
+          DASH_SITES_MAX_COST_DASH: ${{ vars.DASH_SITES_MAX_COST_DASH }}
+          DASH_SITES_PUBLISH_ENABLED: ${{ vars.DASH_SITES_PUBLISH_ENABLED }}
+        run: npm run snapshot:publish
+      - name: Save the public snapshot and cost report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dash-site-daily-snapshot
+          path: |
+            generated-artifacts/dash-site-snapshot-upload.zip
+            generated-artifacts/dash-snapshot-publish-plan.json
+          if-no-files-found: ignore

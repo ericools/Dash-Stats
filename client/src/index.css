@@ -246,12 +246,11 @@
   .glass {
     background: linear-gradient(
       to bottom,
-      hsl(var(--card) / 0.75),
-      hsl(var(--card) / 0.5)
+      hsl(var(--card) / 0.92),
+      hsl(var(--card) / 0.82)
     );
     border: 1px solid hsl(var(--card-border) / 0.8);
     box-shadow: var(--shadow-sm);
-    backdrop-filter: blur(12px);
   }
 
   .text-gradient {
