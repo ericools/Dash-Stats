@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dashEvoLogo from "@assets/logo_dash_evo_full_color_512px_1770933674709.png";
 import dashLogo from "@assets/dash_logo_2018_rgb_for_screens_1770933767158.png";
-import dogeImage from "@assets/Remove_background_doge2_1770963210773.png";
+import dogeImage from "@assets/doge-mascot-optimized.webp";
+import { fetchSiteData, SNAPSHOT_MODE } from "@/lib/site-data";
+import { snapshotIsStale } from "@shared/dash-snapshot";
 import {
   Area,
   AreaChart,
@@ -13,6 +15,9 @@ import {
   XAxis,
   YAxis,
   Legend,
+  PieChart,
+  Pie,
+  Cell,
 } from "recharts";
 import {
   Activity,
@@ -61,7 +66,49 @@ interface SankeyData {
   generatedAt: number;
 }
 
+interface SupplyData {
+  totalSupply: number;
+  regularCollateral: number;
+  evoCollateral: number;
+  platformCreditPool: number;
+  shieldedPoolBalance: number | null;
+  shieldedPoolFetchedAt: number | null;
+  shieldedPoolSource: string;
+  shieldedPoolSourceUrl: string;
+  rest: number;
+  regularMasternodes: number;
+  evoNodes: number;
+  dataContractsCount: number;
+  documentsCount: number;
+  identitiesCount: number;
+  dashPriceUsd: number;
+  generatedAt: number;
+}
+
+interface ShieldedPoolHistoryData {
+  points: Array<{
+    t: number;
+    balanceDash: number;
+  }>;
+  source: string;
+  sourceUrl: string;
+}
+
+interface DexSourceData {
+  availableLiquidity: number;
+  buyVolume24h: number;
+  sellVolume24h: number;
+  txCount24h: number;
+}
+
+interface DexStatsData {
+  nearIntents: DexSourceData;
+  maya: DexSourceData;
+  dashPrice: number;
+}
+
 interface DashboardData {
+  snapshotCapturedAt?: number;
   totals: {
     totalCoreFees: number;
     totalCoreRewards: number;
@@ -86,6 +133,7 @@ interface DashboardData {
     t: number;
     fees: number;
     epochNumber: number;
+    inProgress: boolean;
   }>;
   platformGasSeries: Array<{
     t: number;
@@ -119,7 +167,7 @@ const RANGES: Array<{ key: RangeKey; label: string }> = [
   { key: "day", label: "Day" },
   { key: "week", label: "Week" },
   { key: "month", label: "Month" },
-  { key: "year", label: "Year" },
+  ...(!SNAPSHOT_MODE ? [{ key: "year" as const, label: "Year" }] : []),
 ];
 
 function formatDash(amount: number) {
@@ -184,6 +232,21 @@ function StatTile(props: {
         ? "bg-[hsl(var(--accent))]"
         : "bg-white/40";
 
+  const valueColor = props.tone === "core" ? "text-[#1a8cff]" : props.tone === "platform" ? "text-[#a78bfa]" : "text-[#60a5fa]";
+
+  const renderValue = (val: string) => {
+    if (val.includes("DASH")) {
+      const parts = val.split("DASH");
+      return (
+        <>
+          {parts[0].trim()}
+          <img src={dashLogo} alt="DASH" className="ml-1.5 inline-block h-[0.7em] w-auto translate-y-[-1px]" />
+        </>
+      );
+    }
+    return val;
+  };
+
   return (
     <div
       className={`glass noise group relative overflow-hidden rounded-2xl p-4 sm:p-5`}
@@ -201,12 +264,12 @@ function StatTile(props: {
             </p>
           </div>
           <div className="mt-2 flex items-baseline gap-2">
-            <p className="truncate font-serif text-2xl leading-none tracking-tight sm:text-3xl">
-              {props.value}
+            <p className={`truncate font-serif text-2xl leading-none tracking-tight sm:text-3xl ${valueColor}`}>
+              {renderValue(props.value)}
             </p>
           </div>
           {props.usdValue && (
-            <p className="mt-1 text-sm text-muted-foreground/70 font-mono" data-testid={`${props.testId}-usd`}>
+            <p className="mt-1.5 text-[1.05rem] font-semibold text-emerald-400 font-mono" data-testid={`${props.testId}-usd`}>
               {props.usdValue}
             </p>
           )}
@@ -379,6 +442,7 @@ function CoreFeesChart(props: {
                 dot={false}
                 stackId="1"
                 name="rewards"
+                isAnimationActive={!SNAPSHOT_MODE}
               />
             )}
             <Area
@@ -392,6 +456,7 @@ function CoreFeesChart(props: {
               stackId={props.showRewards ? "1" : undefined}
               activeDot={{ r: 4, stroke: "hsl(var(--primary))", strokeWidth: 2, fill: "hsl(var(--background))" }}
               name="fees"
+              isAnimationActive={!SNAPSHOT_MODE}
             />
             {(props.showRewards) && (
               <Legend
@@ -413,48 +478,24 @@ function CoreFeesChart(props: {
 
 function PlatformFeesChart(props: {
   series: DashboardData["platformFeeSeries"];
-  totalCreditsOnPlatformDash: number;
   range: RangeKey;
-  showRewards: boolean;
   updatedAt: number;
 }) {
   const chartData = useMemo(() => {
-    const series = props.series;
-    if (series.length === 0) return [];
-    const tMin = series[0].t;
-    const tMax = series[series.length - 1].t;
-    const spanMs = tMax - tMin;
-
-    return series.map((p) => {
-      const d = new Date(p.t);
-      let label: string;
-      if (spanMs < 3600_000) {
-        label = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-      } else if (spanMs < 86400_000) {
-        label = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      } else if (spanMs < 7 * 86400_000) {
-        label = d.toLocaleDateString([], { weekday: "short" }) + " " + d.toLocaleTimeString([], { hour: "2-digit" });
-      } else if (spanMs < 90 * 86400_000) {
-        label = d.toLocaleDateString([], { month: "short", day: "numeric" });
-      } else {
-        label = d.toLocaleDateString([], { year: "numeric", month: "short" });
-      }
+    return props.series.map((point) => {
+      const date = new Date(point.t);
       return {
-        label,
-        fees: p.fees,
-        heldInContracts: props.totalCreditsOnPlatformDash,
-        epochNumber: p.epochNumber,
+        label: tickLabel(date, props.range),
+        fees: point.fees,
+        epochNumber: point.epochNumber,
+        inProgress: point.inProgress,
       };
     });
-  }, [props.series, props.totalCreditsOnPlatformDash]);
-
-  const totalFees = props.series.reduce((s, p) => s + p.fees, 0);
+  }, [props.series, props.range]);
+  const totalFees = props.series.reduce((sum, point) => sum + point.fees, 0);
 
   return (
-    <Card
-      className="glass noise overflow-hidden rounded-3xl border-white/10 bg-transparent"
-      data-testid="card-chart-platform"
-    >
+    <Card className="glass noise overflow-hidden rounded-3xl border-white/10 bg-transparent" data-testid="card-chart-platform">
       <div className="p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
@@ -463,7 +504,7 @@ function PlatformFeesChart(props: {
               <h2 className="font-serif text-lg tracking-tight sm:text-xl">Platform Chain Fees</h2>
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              Fees paid to EVO masternodes per epoch from Platform Explorer
+              Fees collected per epoch from Platform Explorer
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <Badge
@@ -480,13 +521,6 @@ function PlatformFeesChart(props: {
               >
                 {props.series.length} epochs
               </Badge>
-              <Badge
-                variant="secondary"
-                className="rounded-full border border-[hsl(var(--chart-4)/0.3)] bg-[hsl(var(--chart-4)/0.08)]"
-                data-testid="badge-held-platform"
-              >
-                Held in contracts: {formatDash(props.totalCreditsOnPlatformDash)}
-              </Badge>
               <Separator orientation="vertical" className="mx-1 h-5 bg-white/10" />
               <span className="text-xs text-muted-foreground" data-testid="text-updated-platform">
                 Updated {formatDistanceToNowStrict(props.updatedAt)} ago
@@ -496,97 +530,72 @@ function PlatformFeesChart(props: {
         </div>
       </div>
 
-      <div className="h-[280px] w-full px-2 pb-4 sm:h-[320px] sm:px-4" data-testid="chart-platform">
-        <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={chartData} margin={{ top: 10, right: 16, left: 6, bottom: 0 }}>
-            <defs>
-              <linearGradient id="g-platform-fees" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="hsl(var(--accent))" stopOpacity={0.5} />
-                <stop offset="100%" stopColor="hsl(var(--accent))" stopOpacity={0.02} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid stroke="hsl(var(--border) / 0.6)" strokeDasharray="3 3" />
-            <XAxis
-              dataKey="label"
-              tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
-              axisLine={{ stroke: "hsl(var(--border) / 0.75)" }}
-              tickLine={{ stroke: "hsl(var(--border) / 0.75)" }}
-              interval="preserveStartEnd"
-              minTickGap={24}
-            />
-            <YAxis
-              yAxisId="left"
-              tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
-              axisLine={{ stroke: "hsl(var(--border) / 0.75)" }}
-              tickLine={{ stroke: "hsl(var(--border) / 0.75)" }}
-              width={60}
-              tickFormatter={(v) => formatDashCompact(Number(v))}
-            />
-            {props.showRewards && (
-              <YAxis
-                yAxisId="right"
-                orientation="right"
-                tick={{ fill: "hsl(var(--chart-4))", fontSize: 11 }}
-                axisLine={{ stroke: "hsl(var(--chart-4) / 0.4)" }}
-                tickLine={{ stroke: "hsl(var(--chart-4) / 0.4)" }}
-                width={72}
-                tickFormatter={(v) => formatDashCompact(Number(v))}
-              />
-            )}
-            <Tooltip
-              cursor={{ stroke: "hsl(var(--border) / 0.9)", strokeDasharray: "4 4" }}
-              contentStyle={{
-                background: "hsl(var(--popover) / 0.92)",
-                border: "1px solid hsl(var(--border) / 0.7)",
-                borderRadius: 16,
-                backdropFilter: "blur(10px)",
-                color: "hsl(var(--foreground))",
-              }}
-              labelStyle={{ color: "hsl(var(--muted-foreground))" }}
-              labelFormatter={(label: string, payload: any[]) => {
-                const epoch = payload?.[0]?.payload?.epochNumber;
-                return epoch != null ? `${label} — Epoch ${epoch}` : label;
-              }}
-              formatter={(value: unknown, name: string) => {
-                const displayName = name === "fees" ? "Epoch Fees" : "Held in Contracts";
-                return [formatDash(Number(value)), displayName];
-              }}
-            />
-            <Area
-              yAxisId="left"
-              type="monotone"
-              dataKey="fees"
-              stroke="hsl(var(--accent))"
-              strokeWidth={2}
-              fill="url(#g-platform-fees)"
-              fillOpacity={1}
-              dot={false}
-              activeDot={{ r: 4, stroke: "hsl(var(--accent))", strokeWidth: 2, fill: "hsl(var(--background))" }}
-              name="fees"
-            />
-            {props.showRewards && (
-              <Line
-                yAxisId="right"
-                type="monotone"
-                dataKey="heldInContracts"
-                stroke="hsl(var(--chart-4))"
-                strokeWidth={2}
-                strokeDasharray="6 3"
-                dot={false}
-                name="heldInContracts"
-              />
-            )}
-            <Legend
-              verticalAlign="top"
-              height={28}
-              formatter={(value: string) => (
-                <span className="text-xs text-muted-foreground">
-                  {value === "fees" ? "Epoch Fees (to EVO nodes)" : "Held in Contracts (future payout)"}
-                </span>
-              )}
-            />
-          </ComposedChart>
-        </ResponsiveContainer>
+      <div className="px-2 pb-4 sm:px-4">
+        <p className="mb-2 px-3 text-xs text-muted-foreground">
+          Fees per epoch; the current epoch shows fees accrued so far. The range selector filters epochs by date.
+        </p>
+        <div className="h-[280px] w-full sm:h-[320px]" data-testid="chart-platform">
+          {chartData.length > 0 ? (
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData} margin={{ top: 10, right: 16, left: 6, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="g-platform-fees" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="hsl(var(--accent))" stopOpacity={0.5} />
+                    <stop offset="100%" stopColor="hsl(var(--accent))" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid stroke="hsl(var(--border) / 0.6)" strokeDasharray="3 3" />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
+                  axisLine={{ stroke: "hsl(var(--border) / 0.75)" }}
+                  tickLine={{ stroke: "hsl(var(--border) / 0.75)" }}
+                  interval="preserveStartEnd"
+                  minTickGap={24}
+                />
+                <YAxis
+                  tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
+                  axisLine={{ stroke: "hsl(var(--border) / 0.75)" }}
+                  tickLine={{ stroke: "hsl(var(--border) / 0.75)" }}
+                  width={60}
+                  tickFormatter={(value) => formatDashCompact(Number(value))}
+                />
+                <Tooltip
+                  cursor={{ stroke: "hsl(var(--border) / 0.9)", strokeDasharray: "4 4" }}
+                  contentStyle={{
+                    background: "hsl(var(--popover) / 0.92)",
+                    border: "1px solid hsl(var(--border) / 0.7)",
+                    borderRadius: 16,
+                    color: "hsl(var(--foreground))",
+                  }}
+                  labelStyle={{ color: "hsl(var(--muted-foreground))" }}
+                  labelFormatter={(label: string, payload: any[]) => {
+                    const point = payload?.[0]?.payload;
+                    if (!point) return label;
+                    return `${label} — Epoch ${point.epochNumber}${point.inProgress ? " (in progress)" : ""}`;
+                  }}
+                  formatter={(value: unknown) => [formatDash(Number(value)), "Collected fees"]}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="fees"
+                  stroke="hsl(var(--accent))"
+                  strokeWidth={2}
+                  fill="url(#g-platform-fees)"
+                  fillOpacity={1}
+                  dot={chartData.length <= 20 ? { r: 3, fill: "hsl(var(--accent))", strokeWidth: 1 } : false}
+                  activeDot={{ r: 4, stroke: "hsl(var(--accent))", strokeWidth: 2, fill: "hsl(var(--background))" }}
+                  isAnimationActive={false}
+                  name="fees"
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="flex h-full items-center justify-center rounded-xl border border-white/5 text-sm text-muted-foreground">
+              No Platform epoch fees are available for this time range.
+            </div>
+          )}
+        </div>
       </div>
     </Card>
   );
@@ -818,7 +827,7 @@ function RewardFlowSankey({ data }: { data: SankeyData | null }) {
             </p>
           </div>
           <Badge variant="secondary" className="rounded-full border border-white/10 bg-white/5" data-testid="badge-sankey-updated">
-            {new Date(Date.now() - 30 * 86400000).toLocaleDateString(undefined, { month: "short", day: "numeric" })} – {new Date().toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
+            {new Date((SNAPSHOT_MODE ? data.generatedAt : Date.now()) - 30 * 86400000).toLocaleDateString(undefined, { month: "short", day: "numeric" })} – {new Date(SNAPSHOT_MODE ? data.generatedAt : Date.now()).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
           </Badge>
         </div>
       </div>
@@ -832,23 +841,477 @@ function RewardFlowSankey({ data }: { data: SankeyData | null }) {
   );
 }
 
+const SUPPLY_COLORS = ["#1a3a6b", "#7c3aed", "#d946ef", "#008de4"];
+const SUPPLY_LABELS = [
+  "Regular MN Collateral",
+  "EVO MN Collateral",
+  "Platform Credit Pool",
+  "Remaining Supply",
+];
+
+function SupplyDistributionChart({
+  data,
+  history,
+  range,
+  onRangeChange,
+}: {
+  data: SupplyData | null;
+  history: ShieldedPoolHistoryData | null;
+  range: RangeKey;
+  onRangeChange: (range: RangeKey) => void;
+}) {
+  if (!data) {
+    return (
+      <Card className="glass noise overflow-hidden rounded-3xl border-white/10 bg-transparent" data-testid="card-supply-loading">
+        <div className="p-5 sm:p-6">
+          <h2 className="font-serif text-lg tracking-tight sm:text-xl">Dash Supply Distribution</h2>
+          <p className="mt-1 text-sm text-muted-foreground">Loading live supply balances…</p>
+          <div className="mt-6 grid gap-3 sm:grid-cols-2">
+            {["Regular MN Collateral", "EVO MN Collateral", "Platform Credit Pool", "Remaining Supply"].map((label) => (
+              <div key={label} className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3">
+                <span className="text-sm text-muted-foreground">{label}</span>
+                <span className="h-4 w-20 animate-pulse rounded bg-white/10" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </Card>
+    );
+  }
+
+  const price = data.dashPriceUsd;
+  const historyPoints = history?.points || [];
+  const segments = [
+    { name: SUPPLY_LABELS[0], value: data.regularCollateral, color: SUPPLY_COLORS[0] },
+    { name: SUPPLY_LABELS[1], value: data.evoCollateral, color: SUPPLY_COLORS[1] },
+    { name: SUPPLY_LABELS[2], value: data.platformCreditPool, color: SUPPLY_COLORS[2] },
+    { name: SUPPLY_LABELS[3], value: data.rest, color: SUPPLY_COLORS[3] },
+  ];
+
+  const fmtDash = (v: number) =>
+    v >= 1_000_000 ? `${(v / 1_000_000).toFixed(2)}M` :
+    v >= 1_000 ? `${(v / 1_000).toFixed(1)}k` :
+    v.toFixed(2);
+  const fmtUsd = (v: number) =>
+    v * price >= 1_000_000 ? `$${((v * price) / 1_000_000).toFixed(1)}M` :
+    v * price >= 1_000 ? `$${((v * price) / 1_000).toFixed(0)}k` :
+    `$${(v * price).toFixed(2)}`;
+  const pct = (v: number) => ((v / data.totalSupply) * 100).toFixed(1);
+  const formatTrendDate = (timestamp: number) => {
+    const date = new Date(timestamp);
+    return range === "day"
+      ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      : date.toLocaleDateString([], { month: "short", day: "numeric" });
+  };
+
+  return (
+    <Card className="glass noise overflow-hidden rounded-3xl border-white/10 bg-transparent" data-testid="card-supply">
+      <div className="p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-serif text-lg tracking-tight sm:text-xl" data-testid="text-supply-title">
+              Dash Supply Distribution
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Total supply: {data.totalSupply.toLocaleString(undefined, { maximumFractionDigits: 0 })} DASH &middot; {data.regularMasternodes.toLocaleString()} regular MNs &middot; {data.evoNodes.toLocaleString()} EVO nodes
+            </p>
+          </div>
+        </div>
+      </div>
+      <div className="px-4 pb-6 sm:px-6">
+        <div className="flex flex-col items-center gap-6 lg:flex-row lg:items-start lg:gap-10">
+          <div className="w-full max-w-[400px] shrink-0">
+            <ResponsiveContainer width="100%" height={360}>
+              <PieChart>
+                <Pie
+                  data={segments}
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={70}
+                  outerRadius={150}
+                  paddingAngle={2}
+                  dataKey="value"
+                  stroke="none"
+                >
+                  {segments.map((s, i) => (
+                    <Cell key={i} fill={s.color} fillOpacity={0.85} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  contentStyle={{
+                    background: "rgba(15,15,25,0.92)",
+                    border: "1px solid rgba(255,255,255,0.1)",
+                    borderRadius: "12px",
+                    fontSize: "13px",
+                    fontFamily: "'Roboto Condensed', sans-serif",
+                  }}
+                  formatter={(value: number, name: string) => [
+                    `${fmtDash(value)} DASH (${pct(value)}%)`,
+                    name,
+                  ]}
+                />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="w-full space-y-3 lg:pt-6">
+            {segments.map((s, i) => (
+              <div key={i} className="space-y-2">
+                <div className="flex items-center gap-4" data-testid={`supply-row-${i}`}>
+                  <span
+                    className="h-5 w-5 shrink-0 rounded"
+                    style={{ backgroundColor: s.color }}
+                  />
+                  <div className="flex flex-1 items-center justify-between gap-3">
+                    <span className="text-lg font-medium text-foreground/90">{s.name}</span>
+                    <div className="flex items-center gap-3 text-right">
+                      <span className="font-mono text-lg font-semibold text-foreground/90">
+                        {fmtDash(s.value)}<img src={dashLogo} alt="DASH" className="ml-1.5 inline-block h-[0.65em] w-auto translate-y-[-1px]" />
+                      </span>
+                      <span className="font-mono text-base font-semibold text-emerald-400">
+                        {fmtUsd(s.value)}
+                      </span>
+                      <span className="font-mono text-base text-muted-foreground">
+                        {pct(s.value)}%
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                {i === 2 && (
+                  <div
+                    className="ml-9 rounded-r-xl border-l-2 border-violet-400/50 bg-violet-400/5 px-3 py-3"
+                    data-testid="shielded-pool-subsection"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-medium text-violet-100">Shielded Pool Balance</p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          Reported separately; not added to supply totals
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-right">
+                        {data.shieldedPoolBalance !== null ? (
+                          <>
+                            <span className="font-mono text-base font-semibold text-foreground/90">
+                              {data.shieldedPoolBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} DASH
+                            </span>
+                            <span className="font-mono text-sm font-semibold text-emerald-400">
+                              {fmtUsd(data.shieldedPoolBalance)}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="font-mono text-sm text-muted-foreground" data-testid="shielded-pool-unavailable">
+                            Unavailable
+                          </span>
+                        )}
+                        <a
+                          href={data.shieldedPoolSourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-sm text-violet-200 underline-offset-4 hover:underline"
+                          data-testid="link-shielded-pool-source"
+                        >
+                          {data.shieldedPoolSource}
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="mt-8 border-t border-white/10 pt-5" data-testid="shielded-pool-trends">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="font-serif text-lg tracking-tight text-foreground/90">Shielded Pool Trends</h3>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Hourly observations from successful MNOwatch readings
+              </p>
+            </div>
+            <RangeMenu value={range} onChange={onRangeChange} testId="select-range-shielded-pool" />
+          </div>
+          {historyPoints.length > 0 ? (
+            <>
+              <div className="mt-4 h-[260px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={historyPoints} margin={{ top: 12, right: 12, left: 0, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="shieldedPoolFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#c084fc" stopOpacity={0.45} />
+                        <stop offset="100%" stopColor="#c084fc" stopOpacity={0.02} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" vertical={false} />
+                    <XAxis
+                      dataKey="t"
+                      tickFormatter={formatTrendDate}
+                      minTickGap={28}
+                      tick={{ fill: "rgba(255,255,255,0.52)", fontSize: 12 }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      dataKey="balanceDash"
+                      tickFormatter={(value: number) => `${fmtDash(value)}`}
+                      width={58}
+                      tick={{ fill: "rgba(255,255,255,0.52)", fontSize: 12 }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        background: "rgba(15,15,25,0.94)",
+                        border: "1px solid rgba(192,132,252,0.35)",
+                        borderRadius: "12px",
+                        fontSize: "13px",
+                        fontFamily: "'Roboto Condensed', sans-serif",
+                      }}
+                      labelFormatter={(label) => new Date(Number(label)).toLocaleString()}
+                      formatter={(value: number) => [`${value.toLocaleString(undefined, { maximumFractionDigits: 4 })} DASH`, "Shielded Pool"]}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="balanceDash"
+                      stroke="#c084fc"
+                      strokeWidth={2}
+                      fill="url(#shieldedPoolFill)"
+                      dot={historyPoints.length <= 60 ? { r: 3, fill: "#e9d5ff", stroke: "#a855f7", strokeWidth: 1 } : false}
+                      activeDot={{ r: 5 }}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+              {historyPoints.length === 1 && (
+                <p className="mt-2 text-sm text-muted-foreground" data-testid="shielded-pool-history-collecting">
+                  Collecting history — additional observations will appear here over time.
+                </p>
+              )}
+            </>
+          ) : (
+            <div className="mt-4 rounded-2xl border border-dashed border-violet-300/20 bg-violet-400/5 px-4 py-8 text-center" data-testid="shielded-pool-history-empty">
+              <p className="font-medium text-violet-100">
+                {data.shieldedPoolBalance === null ? "Historical data is temporarily unavailable" : "Collecting historical readings"}
+              </p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {data.shieldedPoolBalance === null
+                  ? "MNOwatch did not return a current shielded-pool balance."
+                  : "The first validated observation was just recorded; return as more hourly readings accumulate."}
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+const MAYA_COLOR = "#00ccff";
+const NI_COLOR = "#a78bfa";
+
+function MiniPie({ maya, ni, size = 48 }: { maya: number; ni: number; size?: number }) {
+  const total = maya + ni;
+  if (total === 0) return null;
+  const r = size / 2;
+  const ir = r * 0.55;
+  const mayaPct = maya / total;
+  const mayaAngle = mayaPct * 360;
+  const toRad = (deg: number) => (deg - 90) * (Math.PI / 180);
+  const arc = (startDeg: number, endDeg: number, radius: number) => {
+    const s = { x: r + radius * Math.cos(toRad(startDeg)), y: r + radius * Math.sin(toRad(startDeg)) };
+    const e = { x: r + radius * Math.cos(toRad(endDeg)), y: r + radius * Math.sin(toRad(endDeg)) };
+    const large = endDeg - startDeg > 180 ? 1 : 0;
+    return `A ${radius} ${radius} 0 ${large} 1 ${e.x} ${e.y}`;
+  };
+  const mkPath = (s: number, e: number, color: string) => {
+    if (e - s >= 359.99) {
+      return (
+        <circle key={color} cx={r} cy={r} r={(r + ir) / 2} fill="none"
+          stroke={color} strokeWidth={r - ir} strokeOpacity={0.85} />
+      );
+    }
+    const outerStart = { x: r + r * Math.cos(toRad(s)), y: r + r * Math.sin(toRad(s)) };
+    const innerEnd = { x: r + ir * Math.cos(toRad(s)), y: r + ir * Math.sin(toRad(s)) };
+    const outerEnd = { x: r + r * Math.cos(toRad(e)), y: r + r * Math.sin(toRad(e)) };
+    const innerStart = { x: r + ir * Math.cos(toRad(e)), y: r + ir * Math.sin(toRad(e)) };
+    const d = `M ${outerStart.x} ${outerStart.y} ${arc(s, e, r)} L ${innerStart.x} ${innerStart.y} ${arc(e, s + 360, ir).replace('1 1', e - s > 180 ? '1 0' : '0 0')} Z`;
+    return <path key={color} d={d} fill={color} fillOpacity={0.85} />;
+  };
+  const segments: React.ReactNode[] = [];
+  if (mayaPct >= 0.999) {
+    segments.push(mkPath(0, 359.99, MAYA_COLOR));
+  } else if (mayaPct <= 0.001) {
+    segments.push(mkPath(0, 359.99, NI_COLOR));
+  } else {
+    segments.push(mkPath(0, mayaAngle, MAYA_COLOR));
+    segments.push(mkPath(mayaAngle, 360, NI_COLOR));
+  }
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+      {segments}
+    </svg>
+  );
+}
+
+function DexStatsSection({ data }: { data: DexStatsData | null }) {
+  if (!data) return null;
+
+  const { nearIntents: ni, maya, dashPrice: price } = data;
+
+  const fmtDash = (v: number) =>
+    v >= 1_000_000 ? `${(v / 1_000_000).toFixed(2)}M` :
+    v >= 1_000 ? `${(v / 1_000).toFixed(1)}k` :
+    v.toFixed(2);
+  const fmtUsd = (v: number) => {
+    const usd = v * price;
+    return usd >= 1_000_000 ? `$${(usd / 1_000_000).toFixed(1)}M` :
+      usd >= 1_000 ? `$${(usd / 1_000).toFixed(0)}k` :
+      `$${usd.toFixed(2)}`;
+  };
+
+  const totalLiquidity = maya.availableLiquidity + ni.availableLiquidity;
+  const totalBuy = maya.buyVolume24h + ni.buyVolume24h;
+  const totalSell = maya.sellVolume24h + ni.sellVolume24h;
+  const totalVol = totalBuy + totalSell;
+  const totalTx = maya.txCount24h + ni.txCount24h;
+
+  const tiles = [
+    { label: "Available Liquidity", total: totalLiquidity, maya: maya.availableLiquidity, ni: ni.availableLiquidity, color: "#22d3ee" },
+    { label: "24h Buy Volume", total: totalBuy, maya: maya.buyVolume24h, ni: ni.buyVolume24h, color: "#34d399" },
+    { label: "24h Sell Volume", total: totalSell, maya: maya.sellVolume24h, ni: ni.sellVolume24h, color: "#f87171" },
+    { label: "24h Total Volume", total: totalVol, maya: maya.buyVolume24h + maya.sellVolume24h, ni: ni.buyVolume24h + ni.sellVolume24h, color: "#a78bfa" },
+  ];
+
+  const pct = (v: number, t: number) => t > 0 ? `${((v / t) * 100).toFixed(0)}%` : "0%";
+
+  return (
+    <Card className="glass noise overflow-hidden rounded-3xl border-white/10 bg-transparent" data-testid="card-dex-stats">
+      <div className="p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-serif text-lg tracking-tight sm:text-xl" data-testid="text-dex-stats-title">
+              DEX Stats
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              DASH liquidity &amp; volume across decentralized exchanges &middot; {totalTx.toLocaleString()} swaps in 24h
+            </p>
+          </div>
+          <div className="flex items-center gap-4 text-xs">
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ backgroundColor: MAYA_COLOR }} />
+              Maya Protocol
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ backgroundColor: NI_COLOR }} />
+              Near Intents
+            </span>
+          </div>
+        </div>
+      </div>
+      <div className="grid gap-4 px-4 pb-6 sm:grid-cols-2 sm:px-6 lg:grid-cols-4">
+        {tiles.map((t, i) => (
+          <div
+            key={i}
+            className="group relative overflow-hidden rounded-2xl border border-white/5 bg-white/[0.03] p-4 transition hover:border-white/10"
+            data-testid={`dex-tile-${i}`}
+          >
+            <div className="mb-3 text-sm font-medium text-muted-foreground">{t.label}</div>
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="font-mono text-2xl font-bold tracking-tight" style={{ color: t.color }}>
+                    {fmtDash(t.total)}
+                  </span>
+                  <img src={dashLogo} alt="DASH" className="inline-block h-[0.5em] w-auto translate-y-[-2px]" />
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-emerald-400">
+                  {fmtUsd(t.total)}
+                </div>
+              </div>
+              <div className="shrink-0">
+                <MiniPie maya={t.maya} ni={t.ni} size={52} />
+              </div>
+            </div>
+            <div className="mt-3 space-y-1 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: MAYA_COLOR }} />
+                  <span className="text-muted-foreground">Maya</span>
+                </span>
+                <span className="font-mono">
+                  {fmtDash(t.maya)} <span className="text-muted-foreground">({pct(t.maya, t.total)})</span>
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: NI_COLOR }} />
+                  <span className="text-muted-foreground">Near Intents</span>
+                </span>
+                <span className="font-mono">
+                  {fmtDash(t.ni)} <span className="text-muted-foreground">({pct(t.ni, t.total)})</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 export default function DashPlatformStats() {
   const [range, setRange] = useState<RangeKey>("month");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [showCoreRewards, setShowCoreRewards] = useState(false);
-  const [showPlatformHeld, setShowPlatformHeld] = useState(false);
   const [data, setData] = useState<DashboardData | null>(null);
   const [sankeyData, setSankeyData] = useState<SankeyData | null>(null);
+  const [supplyData, setSupplyData] = useState<SupplyData | null>(null);
+  const [shieldedPoolHistory, setShieldedPoolHistory] = useState<ShieldedPoolHistoryData | null>(null);
+  const [dexStats, setDexStats] = useState<DexStatsData | null>(null);
   const [updatedAt, setUpdatedAt] = useState(Date.now());
+  const [clock, setClock] = useState(Date.now());
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("/api/sankey")
-      .then((r) => r.json())
+    if (!SNAPSHOT_MODE || !data?.snapshotCapturedAt) return;
+    // A new daily capture replaces all summary sections together, not just the
+    // main fee chart. They are read from the same validated local snapshot.
+    void Promise.all([
+      fetchSiteData("/api/sankey").then(setSankeyData),
+      fetchSiteData("/api/supply").then(setSupplyData),
+      fetchSiteData("/api/dex-stats").then(setDexStats),
+      fetchSiteData(`/api/shielded-pool/history?range=${range}`).then(setShieldedPoolHistory),
+    ]).catch((err: Error) => setError(err.message));
+  }, [data?.snapshotCapturedAt, range]);
+
+  useEffect(() => {
+    fetchSiteData("/api/sankey")
       .then(setSankeyData)
       .catch(() => {});
+    fetchSiteData("/api/supply")
+      .then(setSupplyData)
+      .catch(() => {});
+    fetchSiteData("/api/dex-stats")
+      .then(setDexStats)
+      .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    fetchSiteData(`/api/shielded-pool/history?range=${range}`)
+      .then((history) => {
+        if (!cancelled) setShieldedPoolHistory(history);
+      })
+      .catch(() => {
+        if (!cancelled) setShieldedPoolHistory(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [range, supplyData?.generatedAt]);
 
   const fetchDashboard = useCallback(async (r: RangeKey, isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -856,11 +1319,9 @@ export default function DashPlatformStats() {
     setError(null);
 
     try {
-      const res = await fetch(`/api/dashboard?range=${r}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
+      const json = await fetchSiteData<DashboardData>(`/api/dashboard?range=${r}`, isRefresh);
       setData(json);
-      setUpdatedAt(Date.now());
+      setUpdatedAt(SNAPSHOT_MODE ? json.snapshotCapturedAt! : Date.now());
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -874,7 +1335,10 @@ export default function DashPlatformStats() {
   }, [range, fetchDashboard]);
 
   useEffect(() => {
-    const id = setInterval(() => fetchDashboard(range, true), 60_000);
+    const id = setInterval(() => {
+      setClock(Date.now());
+      void fetchDashboard(range, true);
+    }, 60_000);
     return () => clearInterval(id);
   }, [range, fetchDashboard]);
 
@@ -906,11 +1370,22 @@ export default function DashPlatformStats() {
               <span className="text-gradient">Stats</span>
             </h1>
             <p className="mt-3 max-w-2xl text-sm text-muted-foreground sm:text-base" data-testid="text-subtitle">
-              Live fee telemetry from Dash Core and Platform chains with payout estimates per node.
+              {SNAPSHOT_MODE
+                ? "Daily Dash Core and Platform snapshot · 30 days of retained history."
+                : "Live fee telemetry from Dash Core and Platform chains with payout estimates per node."}
             </p>
           </div>
 
           <div className="flex items-center gap-2">
+            <a href="https://mnowatch.org/dash-yield/" target="_blank" rel="noopener noreferrer" data-testid="link-mn-yield">
+              <Button
+                variant="secondary"
+                className="h-10 rounded-full border border-white/10 bg-white/5 px-4 backdrop-blur"
+              >
+                <ExternalLink className="mr-2 h-4 w-4" />
+                Dash Masternode Yield
+              </Button>
+            </a>
             <a href="https://www.dashmarket.net" target="_blank" rel="noopener noreferrer" data-testid="link-dash-merch">
               <Button
                 variant="secondary"
@@ -945,6 +1420,20 @@ export default function DashPlatformStats() {
         {error && (
           <div className="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300" data-testid="text-error">
             Failed to load data: {error}
+          </div>
+        )}
+
+        {SNAPSHOT_MODE && data?.snapshotCapturedAt && (
+          <div
+            className={`mt-4 rounded-xl border px-4 py-3 text-sm ${snapshotIsStale(data.snapshotCapturedAt, clock) ? "border-amber-500/40 bg-amber-500/10 text-amber-200" : "border-white/10 bg-white/5 text-muted-foreground"}`}
+            role="status"
+            data-testid="snapshot-status"
+          >
+            <strong>{snapshotIsStale(data.snapshotCapturedAt, clock) ? "Daily update overdue. " : "Stored daily snapshot. "}</strong>
+            Captured {new Date(data.snapshotCapturedAt).toLocaleString()} ({formatDistanceToNowStrict(data.snapshotCapturedAt)} ago).
+            {snapshotIsStale(data.snapshotCapturedAt, clock)
+              ? " Showing the last successfully published 30-day window; no newer data has been published."
+              : " Data is loaded from this Dash-hosted site, not from Replit."}
           </div>
         )}
 
@@ -1016,18 +1505,6 @@ export default function DashPlatformStats() {
                 )}
                 {showCoreRewards ? "Core: Fees + Rewards" : "Core: Fees Only"}
               </button>
-              <button
-                className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-white/10"
-                onClick={() => setShowPlatformHeld((v) => !v)}
-                data-testid="toggle-held-platform"
-              >
-                {showPlatformHeld ? (
-                  <ToggleRight className="h-4 w-4 text-[hsl(var(--chart-4))]" />
-                ) : (
-                  <ToggleLeft className="h-4 w-4" />
-                )}
-                {showPlatformHeld ? "Platform: Show Held" : "Platform: Fees Only"}
-              </button>
               {refreshing ? (
                 <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-2 text-xs text-muted-foreground" data-testid="status-syncing">
                   <CircleDot className="h-4 w-4 animate-pulse" />
@@ -1036,7 +1513,7 @@ export default function DashPlatformStats() {
               ) : (
                 <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-2 text-xs text-muted-foreground" data-testid="status-live">
                   <Activity className="h-4 w-4" />
-                  Live
+                  {SNAPSHOT_MODE ? "Daily snapshot" : "Live"}
                 </span>
               )}
               <RangeMenu value={range} onChange={handleRangeChange} testId="select-range-global" />
@@ -1051,15 +1528,26 @@ export default function DashPlatformStats() {
               />
               <PlatformFeesChart
                 series={data?.platformFeeSeries || []}
-                totalCreditsOnPlatformDash={data?.totals?.totalCreditsOnPlatformDash || 0}
                 range={range}
-                showRewards={showPlatformHeld}
                 updatedAt={updatedAt}
               />
             </div>
 
             <div className="mt-6">
               <RewardFlowSankey data={sankeyData} />
+            </div>
+
+            <div className="mt-6">
+              <SupplyDistributionChart
+                data={supplyData}
+                history={shieldedPoolHistory}
+                range={range}
+                onRangeChange={handleRangeChange}
+              />
+            </div>
+
+            <div className="mt-6">
+              <DexStatsSection data={dexStats} />
             </div>
 
             <div className="mt-6 grid gap-4 lg:grid-cols-3">
@@ -1174,7 +1662,9 @@ export default function DashPlatformStats() {
               </a>
             </div>
             <p className="mt-1 text-[10px] text-muted-foreground/60" data-testid="text-footer-hint">
-              Data refreshes automatically every 60 seconds.
+              {SNAPSHOT_MODE
+                ? "Data snapshots publish once daily. Dates and chart windows stay anchored to the last capture. Images are hosted externally."
+                : "Dashboard data refreshes automatically every 60 seconds."}
             </p>
           </div>
         </footer>

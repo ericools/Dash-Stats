@@ -9,7 +9,11 @@
     "build": "tsx script/build.ts",
     "start": "NODE_ENV=production node dist/index.cjs",
     "check": "tsc",
-    "db:push": "drizzle-kit push"
+    "db:push": "drizzle-kit push",
+    "build:dash-site": "tsx script/build-dash-site.ts",
+    "snapshot:prepare": "tsx script/prepare-dash-snapshot.ts",
+    "snapshot:estimate": "tsx script/publish-dash-snapshot.ts --dry-run",
+    "snapshot:publish": "tsx script/publish-dash-snapshot.ts --publish"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",
