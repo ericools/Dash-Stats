@@ -1429,11 +1429,11 @@ export default function DashPlatformStats() {
             role="status"
             data-testid="snapshot-status"
           >
-            <strong>{snapshotIsStale(data.snapshotCapturedAt, clock) ? "Daily update overdue. " : "Stored daily snapshot. "}</strong>
+            <strong>{snapshotIsStale(data.snapshotCapturedAt, clock) ? "Daily update overdue. " : "Data updated daily. "}</strong>
             Captured {new Date(data.snapshotCapturedAt).toLocaleString()} ({formatDistanceToNowStrict(data.snapshotCapturedAt)} ago).
             {snapshotIsStale(data.snapshotCapturedAt, clock)
               ? " Showing the last successfully published 30-day window; no newer data has been published."
-              : " Data is loaded from this Dash-hosted site, not from Replit."}
+              : ""}
           </div>
         )}
 
