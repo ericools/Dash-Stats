@@ -82,6 +82,14 @@ external, as requested.
 - The exact capture time is displayed. After 36 hours it warns that the daily
   update is overdue. A successful file reread does not reset capture time.
 - A 60-second check rereads the stored snapshot; it does not write to Platform.
+- Collection retries incomplete JSON responses as well as transport failures,
+  with three complete validation attempts before refusing the update.
+- The original daily 05:00 UTC schedule has a 17:17 UTC recovery window for
+  failed reads. An already-published UTC day is skipped without another paid
+  upload. GitHub schedules remain best-effort.
+- Scheduled jobs inspect previous publishing results first. A failed or
+  uncertain paid upload blocks unattended recovery until an operator inspects
+  the stored site and funds and explicitly authorizes a manual publication.
 - The local export is visible at `/dash-site-snapshot-preview/` after building.
   A full `npm run build` clears `dist`, so run `snapshot:prepare` again after it
   when needed. It is deliberately not fetched during every normal web build.

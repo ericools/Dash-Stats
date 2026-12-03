@@ -76,6 +76,48 @@ test("collector trims old data and strips unused gas and backfill fields", async
   await assert.rejects(() => captureSnapshot("http://example.com", fetcher), /HTTPS/);
 });
 
+test("collector retries an incomplete HTTP 200 dashboard before building a snapshot", async () => {
+  const data = fixture();
+  let dayReads = 0;
+  const waits: number[] = [];
+  const fetcher: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    const value = structuredClone(snapshotResponse(data, url.pathname + url.search));
+    if (url.pathname === "/api/dashboard" && url.searchParams.get("range") === "day") {
+      dayReads++;
+      if (dayReads === 1) value.platformStatus = null;
+    }
+    return Response.json(value);
+  };
+  const snapshot = await captureSnapshot("https://example.com", fetcher, () => now, async (ms) => { waits.push(ms); });
+  validateSnapshot(snapshot);
+  assert.equal(dayReads, 2);
+  assert.deepEqual(waits, [5_000]);
+  assert.equal(snapshot.dashboards.day.platformStatus.tenderdashHeight, 10);
+});
+
+test("collector stops after bounded read retries and names the incomplete field", async () => {
+  const data = fixture();
+  let dayReads = 0;
+  const waits: number[] = [];
+  const fetcher: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    const value = structuredClone(snapshotResponse(data, url.pathname + url.search));
+    if (url.pathname === "/api/dashboard" && url.searchParams.get("range") === "day") {
+      dayReads++;
+      // A nonempty response can still become empty after enforcing retention.
+      value.coreFeeSeries = [{ t: now - 2 * 86400_000, fees: 1 }];
+    }
+    return Response.json(value);
+  };
+  await assert.rejects(
+    captureSnapshot("https://example.com", fetcher, () => now, async (ms) => { waits.push(ms); }),
+    /Missing or invalid day dashboard: coreFeeSeries/,
+  );
+  assert.equal(dayReads, 3);
+  assert.deepEqual(waits, [5_000, 10_000]);
+});
+
 test("paid updates require explicit enablement, a key, approved estimate, and fresh data", () => {
   const env = {
     DASH_SITES_PUBLISH_ENABLED: "true",

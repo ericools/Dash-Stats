@@ -18,12 +18,32 @@ async function fetchJson(origin: string, endpoint: string, fetcher: typeof fetch
   }
 }
 
-export async function captureSnapshot(originValue: string, fetcher: typeof fetch = fetch, now = Date.now): Promise<DashSnapshot> {
+export async function captureSnapshot(
+  originValue: string,
+  fetcher: typeof fetch = fetch,
+  now = Date.now,
+  wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+): Promise<DashSnapshot> {
   const url = new URL(originValue);
   if (url.protocol !== "https:" || url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
     throw new Error("Snapshot source must be a public HTTPS origin");
   }
   const origin = url.origin;
+  // HTTP 200 can still contain an incomplete dashboard while upstream nodes
+  // recover. Retry the complete read/validation phase, never a paid upload.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await collectSnapshot(origin, fetcher, now);
+    } catch (error) {
+      if (attempt === 2) throw error;
+      console.warn(`Snapshot collection attempt ${attempt + 1} was incomplete; retrying reads only.`);
+      await wait((attempt + 1) * 5_000);
+    }
+  }
+  throw new Error("Snapshot collection exhausted; nothing will be published");
+}
+
+async function collectSnapshot(origin: string, fetcher: typeof fetch, now: () => number): Promise<DashSnapshot> {
   const dashboards = {} as DashSnapshot["dashboards"];
   const shieldedHistory = {} as DashSnapshot["shieldedHistory"];
   // Fetch all ranges before fixing the capture boundary, so the latest epoch's

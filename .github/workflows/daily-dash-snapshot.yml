@@ -17,9 +17,13 @@ on:
   schedule:
     # Once daily at 05:00 UTC; GitHub scheduling is best-effort, not exact.
     - cron: "0 5 * * *"
+    # Recovery window for failed reads. The publisher skips an already-published
+    # UTC day, and the safeguard below refuses to retry failed paid uploads.
+    - cron: "17 17 * * *"
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: dashstats2-platform-publisher
@@ -37,6 +41,11 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+      - name: Check scheduled recovery is safe
+        if: github.event_name == 'schedule'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node script/snapshot/scheduled-recovery.mjs
       - run: npm ci
       - name: Test snapshot and publishing safeguards
         run: node --import tsx --test script/snapshot/*.test.ts script/snapshot/*.test.mjs

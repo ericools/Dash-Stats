@@ -32,14 +32,19 @@ export function validateSnapshot(value: unknown): asserts value is DashSnapshot 
   for (const range of SNAPSHOT_RANGES) {
     const data = value.dashboards[range];
     const history = value.shieldedHistory[range];
-    if (!record(data) || data.range !== range || !record(data.totals) ||
-        !finite(data.totals.totalCoreFees) || !finite(data.totals.totalPlatformFeesDash) ||
-        !finite(data.coreHeight) || data.coreHeight <= 0 || !record(data.platformStatus) ||
-        !finite(data.platformStatus.tenderdashHeight) || data.platformStatus.tenderdashHeight <= 0 ||
-        !Array.isArray(data.coreFeeSeries) || data.coreFeeSeries.length === 0 ||
-        !Array.isArray(data.platformFeeSeries) || data.platformFeeSeries.length === 0) {
-      throw new Error(`Missing or invalid ${range} dashboard`);
-    }
+    if (!record(data)) throw new Error(`Missing or invalid ${range} dashboard: response`);
+    const checks: Array<[boolean, string]> = [
+      [data.range === range, "range"],
+      [record(data.totals) && finite(data.totals.totalCoreFees), "totalCoreFees"],
+      [record(data.totals) && finite(data.totals.totalPlatformFeesDash), "totalPlatformFeesDash"],
+      [finite(data.coreHeight) && data.coreHeight > 0, "coreHeight"],
+      [record(data.platformStatus) && finite(data.platformStatus.tenderdashHeight) &&
+        data.platformStatus.tenderdashHeight > 0, "platformStatus.tenderdashHeight"],
+      [Array.isArray(data.coreFeeSeries) && data.coreFeeSeries.length > 0, "coreFeeSeries"],
+      [Array.isArray(data.platformFeeSeries) && data.platformFeeSeries.length > 0, "platformFeeSeries"],
+    ];
+    const invalidFields = checks.filter(([valid]) => !valid).map(([, field]) => field);
+    if (invalidFields.length) throw new Error(`Missing or invalid ${range} dashboard: ${invalidFields.join(", ")}`);
     const seconds = range === "day" ? 86400 : range === "week" ? 7 * 86400 : 30 * 86400;
     const since = value.capturedAt - seconds * 1000;
     // Aggregated bucket timestamps can precede the selected boundary by one
